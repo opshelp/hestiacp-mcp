@@ -21,6 +21,7 @@ export interface CommandEntry {
   readonly summary: string;
   readonly supportsJson?: boolean;
   readonly forceJson?: boolean;
+  readonly defaultArgs?: Readonly<Record<number, string>>;
   readonly longRunning?: boolean;
   readonly secretArgIndices?: readonly number[];
   readonly userArgIndex?: number;
@@ -115,6 +116,62 @@ export const COMMAND_CATALOG: readonly CommandEntry[] = [
     usage: 'v-list-sys-services [FORMAT]',
     summary: 'List managed HestiaCP system services and their running state.',
     supportsJson: true,
+  },
+  {
+    name: 'v-list-sys-disk-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-disk-status',
+    summary: 'Show host disk usage (df -h), inode usage (df -ih), disk I/O stats, and partitions.',
+    supportsJson: false,
+  },
+  {
+    name: 'v-list-sys-memory-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-memory-status',
+    summary: 'Show host memory and swap usage summary.',
+    supportsJson: false,
+  },
+  {
+    name: 'v-list-sys-cpu-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-cpu-status',
+    summary: 'Show host CPU load, task counts, and utilization summary.',
+    supportsJson: false,
+  },
+  {
+    name: 'v-list-sys-web-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-web-status',
+    summary: 'Show web server (nginx/Apache) live status summary.',
+    supportsJson: false,
+  },
+  {
+    name: 'v-list-sys-mail-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-mail-status',
+    summary: 'Show mail server (Exim/Dovecot) queue and status summary.',
+    supportsJson: false,
+  },
+  {
+    name: 'v-list-sys-dns-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-dns-status',
+    summary: 'Show DNS server (BIND/named) status summary.',
+    supportsJson: false,
+  },
+  {
+    name: 'v-list-sys-network-status',
+    domain: 'system',
+    risk: 'read',
+    usage: 'v-list-sys-network-status',
+    summary: 'Show network interface and socket statistics summary.',
+    supportsJson: false,
   },
   {
     name: 'v-list-sys-config',
@@ -339,6 +396,24 @@ export const COMMAND_CATALOG: readonly CommandEntry[] = [
     userArgIndex: 0,
   },
   {
+    name: 'v-list-fs-directory',
+    domain: 'users',
+    risk: 'read',
+    usage: 'v-list-fs-directory USER [DIRECTORY]',
+    summary: 'List entries (type, permissions, timestamp, owner, size, name) in a directory inside a user home.',
+    supportsJson: false,
+    userArgIndex: 0,
+  },
+  {
+    name: 'v-update-user-disk',
+    domain: 'users',
+    risk: 'write',
+    usage: 'v-update-user-disk USER',
+    summary: 'Recalculate and refresh cached disk usage totals for a user.',
+    userArgIndex: 0,
+    longRunning: true,
+  },
+  {
     name: 'v-add-user',
     domain: 'users',
     risk: 'write',
@@ -481,6 +556,37 @@ export const COMMAND_CATALOG: readonly CommandEntry[] = [
     forceJson: true,
     userArgIndex: 0,
     domainArgIndex: 1,
+  },
+  {
+    name: 'v-list-web-domain-accesslog',
+    domain: 'web',
+    risk: 'read',
+    usage: 'v-list-web-domain-accesslog USER DOMAIN [LINES] [FORMAT]',
+    summary: 'Read recent HTTP access log lines for a web domain.',
+    supportsJson: true,
+    defaultArgs: { 2: '70' },
+    userArgIndex: 0,
+    domainArgIndex: 1,
+  },
+  {
+    name: 'v-list-web-domain-errorlog',
+    domain: 'web',
+    risk: 'read',
+    usage: 'v-list-web-domain-errorlog USER DOMAIN [LINES] [FORMAT]',
+    summary: 'Read recent HTTP/PHP error log lines for a web domain.',
+    supportsJson: true,
+    defaultArgs: { 2: '70' },
+    userArgIndex: 0,
+    domainArgIndex: 1,
+  },
+  {
+    name: 'v-update-web-domains-disk',
+    domain: 'web',
+    risk: 'write',
+    usage: 'v-update-web-domains-disk USER',
+    summary: 'Recalculate cached disk usage for all web domains owned by a user.',
+    userArgIndex: 0,
+    longRunning: true,
   },
   {
     name: 'v-list-web-templates',
@@ -1088,6 +1194,15 @@ export const COMMAND_CATALOG: readonly CommandEntry[] = [
     userArgIndex: 0,
     domainArgIndex: 1,
   },
+  {
+    name: 'v-update-mail-domains-disk',
+    domain: 'mail',
+    risk: 'write',
+    usage: 'v-update-mail-domains-disk USER',
+    summary: 'Recalculate cached disk usage for all mail domains owned by a user.',
+    userArgIndex: 0,
+    longRunning: true,
+  },
 
   // --- Databases ---
   {
@@ -1166,6 +1281,15 @@ export const COMMAND_CATALOG: readonly CommandEntry[] = [
     usage: 'v-delete-database USER DATABASE',
     summary: 'Permanently delete a database and its database user.',
     userArgIndex: 0,
+  },
+  {
+    name: 'v-update-databases-disk',
+    domain: 'databases',
+    risk: 'write',
+    usage: 'v-update-databases-disk USER',
+    summary: 'Recalculate cached disk usage for all databases owned by a user.',
+    userArgIndex: 0,
+    longRunning: true,
   },
 
   // --- Backups ---

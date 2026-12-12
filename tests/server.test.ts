@@ -266,4 +266,81 @@ describe('MCP server end-to-end tools', () => {
       await close();
     }
   });
+
+  it('supports system status checks, web logs with default lines, scoped directory listing, and disk refreshes', async () => {
+    const { mcpServer, calls } = makeTestHarness();
+    const { client, close } = await connectClient(mcpServer);
+    try {
+      // Plain-text system status command sends zero args (matches sudoers "")
+      const diskRes = await client.callTool({
+        name: 'hestia_system',
+        arguments: { server: 'panel2', action: 'disk_status' },
+      });
+      expect(parseTextResult(diskRes).ok).toBe(true);
+      expect(calls[0]).toEqual({
+        serverId: 'panel2',
+        command: 'v-list-sys-disk-status',
+        args: [],
+      });
+
+      // Web error_log passes default 70 lines + autoJson
+      const logRes = await client.callTool({
+        name: 'hestia_web',
+        arguments: { server: 'panel1', action: 'error_log', user: 'alice', domain: 'example.com' },
+      });
+      expect(parseTextResult(logRes).ok).toBe(true);
+      expect(calls[1]).toEqual({
+        serverId: 'panel1',
+        command: 'v-list-web-domain-errorlog',
+        args: ['alice', 'example.com', '70', 'json'],
+      });
+
+      // Direct hestia_run without LINES fills default '70' before 'json' so Hestia tail never breaks
+      const rawLogRes = await client.callTool({
+        name: 'hestia_run',
+        arguments: {
+          server: 'panel1',
+          command: 'v-list-web-domain-accesslog',
+          args: ['alice', 'example.com'],
+        },
+      });
+      expect(parseTextResult(rawLogRes).ok).toBe(true);
+      expect(calls[2]).toEqual({
+        serverId: 'panel1',
+        command: 'v-list-web-domain-accesslog',
+        args: ['alice', 'example.com', '70', 'json'],
+      });
+
+      // Relative directory under hestia_users list_directory normalizes to /home/<user>/...
+      const dirRes = await client.callTool({
+        name: 'hestia_users',
+        arguments: {
+          server: 'panel2',
+          action: 'list_directory',
+          user: 'opshelp',
+          directory: 'web/mwp.opshelp.com/private',
+        },
+      });
+      expect(parseTextResult(dirRes).ok).toBe(true);
+      expect(calls[3]).toEqual({
+        serverId: 'panel2',
+        command: 'v-list-fs-directory',
+        args: ['opshelp', '/home/opshelp/web/mwp.opshelp.com/private'],
+      });
+
+      // Disk usage recalculation works in write mode
+      const updateDiskRes = await client.callTool({
+        name: 'hestia_users',
+        arguments: { server: 'panel1', action: 'update_disk', user: 'opshelp' },
+      });
+      expect(parseTextResult(updateDiskRes).ok).toBe(true);
+      expect(calls[4]).toEqual({
+        serverId: 'panel1',
+        command: 'v-update-user-disk',
+        args: ['opshelp'],
+      });
+    } finally {
+      await close();
+    }
+  });
 });

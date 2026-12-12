@@ -237,12 +237,19 @@ export function createHestiaServer(
     {
       title: 'Manage HestiaCP System, Services & Firewall',
       description:
-        'Inspect native HestiaCP system info, services, IPs, PHP versions, web/backend/proxy templates, firewall rules/bans, and updates. In full mode (with confirm=true): restart services, manage HestiaCP firewall rules/bans, install/remove PHP versions, renew Let\'s Encrypt, or update HestiaCP.',
+        'Inspect native HestiaCP system info, services, disk/memory/CPU/web/mail/DNS/network status, IPs, PHP versions, web/backend/proxy templates, firewall rules/bans, and updates. In full mode (with confirm=true): restart services, manage HestiaCP firewall rules/bans, install/remove PHP versions, renew Let\'s Encrypt, or update HestiaCP.',
       inputSchema: z.object({
         server: z.string().optional().describe('Target server ID.'),
         action: z.enum([
           'info',
           'services',
+          'disk_status',
+          'memory_status',
+          'cpu_status',
+          'web_status',
+          'mail_status',
+          'dns_status',
+          'network_status',
           'config',
           'ips',
           'php_versions',
@@ -293,6 +300,27 @@ export function createHestiaServer(
             break;
           case 'services':
             command = 'v-list-sys-services';
+            break;
+          case 'disk_status':
+            command = 'v-list-sys-disk-status';
+            break;
+          case 'memory_status':
+            command = 'v-list-sys-memory-status';
+            break;
+          case 'cpu_status':
+            command = 'v-list-sys-cpu-status';
+            break;
+          case 'web_status':
+            command = 'v-list-sys-web-status';
+            break;
+          case 'mail_status':
+            command = 'v-list-sys-mail-status';
+            break;
+          case 'dns_status':
+            command = 'v-list-sys-dns-status';
+            break;
+          case 'network_status':
+            command = 'v-list-sys-network-status';
             break;
           case 'config':
             command = 'v-list-sys-config';
@@ -408,7 +436,7 @@ export function createHestiaServer(
     {
       title: 'Manage HestiaCP Users',
       description:
-        'List/inspect HestiaCP user accounts, packages, stats, SSH keys, and logs; create/update/suspend/rebuild users (write mode); or delete users / change shell (full mode + confirm=true).',
+        'List/inspect HestiaCP user accounts, packages, stats, SSH keys, logs, and home directories; create/update/suspend/rebuild users or refresh cached disk usage (write mode); or delete users / change shell (full mode + confirm=true).',
       inputSchema: z.object({
         server: z.string().optional().describe('Target server ID.'),
         action: z.enum([
@@ -418,6 +446,8 @@ export function createHestiaServer(
           'stats',
           'ssh_keys',
           'log',
+          'list_directory',
+          'update_disk',
           'add',
           'change_package',
           'change_password',
@@ -433,6 +463,10 @@ export function createHestiaServer(
           'delete',
         ]),
         user: z.string().optional().describe('HestiaCP username.'),
+        directory: z
+          .string()
+          .optional()
+          .describe('Optional path inside /home/<user> (absolute or relative to /home/<user>) for list_directory.'),
         password: z.string().optional().describe('User password (for add / change_password).'),
         email: z.string().optional().describe('Contact email (for add).'),
         pkg: z.string().optional().describe('Hosting package name (for add / change_package).'),
@@ -474,6 +508,24 @@ export function createHestiaServer(
             break;
           case 'log':
             command = 'v-list-user-log';
+            args = [requireField(input.user, 'user', input.action)];
+            break;
+          case 'list_directory': {
+            const targetUser = requireField(input.user, 'user', input.action);
+            command = 'v-list-fs-directory';
+            const rawDir = rejectTraversal(input.directory, 'directory');
+            if (rawDir && rawDir.length > 0) {
+              const normalizedDir = rawDir.startsWith('/')
+                ? rawDir
+                : `/home/${targetUser}/${rawDir.replace(/^\.\/+/, '')}`;
+              args = [targetUser, normalizedDir];
+            } else {
+              args = [targetUser];
+            }
+            break;
+          }
+          case 'update_disk':
+            command = 'v-update-user-disk';
             args = [requireField(input.user, 'user', input.action)];
             break;
           case 'add':
@@ -577,13 +629,16 @@ export function createHestiaServer(
     {
       title: 'Manage HestiaCP Web Domains',
       description:
-        'Manage web domains strictly via native HestiaCP CLI commands: list/get domains & SSL, add domains/aliases, switch native web/PHP-FPM backend/proxy templates (never raw nginx config edits), set custom docroot, issue Let\'s Encrypt, toggle HTTPS force/HSTS/FastCGI cache/redirects, purge nginx cache, manage domain FTP, rebuild, or delete.',
+        'Manage web domains strictly via native HestiaCP CLI commands: list/get domains, SSL, and access/error logs; refresh web disk usage; add domains/aliases, switch native web/PHP-FPM backend/proxy templates (never raw nginx config edits), set custom docroot, issue Let\'s Encrypt, toggle HTTPS force/HSTS/FastCGI cache/redirects, purge nginx cache, manage domain FTP, rebuild, or delete.',
       inputSchema: z.object({
         server: z.string().optional().describe('Target server ID.'),
         action: z.enum([
           'list',
           'get',
           'ssl',
+          'access_log',
+          'error_log',
+          'update_disk',
           'add',
           'add_alias',
           'delete_alias',
@@ -612,7 +667,14 @@ export function createHestiaServer(
           'delete',
         ]),
         user: z.string().describe('HestiaCP user account owner.'),
-        domain: z.string().optional().describe('Primary web domain (required for all actions except list).'),
+        domain: z.string().optional().describe('Primary web domain (required for all actions except list and update_disk).'),
+        lines: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .optional()
+          .describe('Number of recent log lines to return for access_log / error_log (default: 70, max: 1000).'),
         ip: z.string().optional().describe('Server IP for add.'),
         aliases: z
           .string()
@@ -672,6 +734,26 @@ export function createHestiaServer(
           case 'ssl':
             command = 'v-list-web-domain-ssl';
             args = [user, requireField(input.domain, 'domain', input.action)];
+            break;
+          case 'access_log':
+            command = 'v-list-web-domain-accesslog';
+            args = [
+              user,
+              requireField(input.domain, 'domain', input.action),
+              String(input.lines ?? 70),
+            ];
+            break;
+          case 'error_log':
+            command = 'v-list-web-domain-errorlog';
+            args = [
+              user,
+              requireField(input.domain, 'domain', input.action),
+              String(input.lines ?? 70),
+            ];
+            break;
+          case 'update_disk':
+            command = 'v-update-web-domains-disk';
+            args = [user];
             break;
           case 'add':
             command = 'v-add-web-domain';
@@ -1091,6 +1173,7 @@ export function createHestiaServer(
           'suspend_account',
           'unsuspend_account',
           'delete_account',
+          'update_disk',
         ]),
         user: z.string().describe('HestiaCP user account owner.'),
         domain: z.string().optional().describe('Mail domain name.'),
@@ -1304,6 +1387,10 @@ export function createHestiaServer(
               requireField(input.account, 'account', input.action),
             ];
             break;
+          case 'update_disk':
+            command = 'v-update-mail-domains-disk';
+            args = [user];
+            break;
         }
 
         return toToolResult(
@@ -1340,6 +1427,7 @@ export function createHestiaServer(
           'suspend',
           'unsuspend',
           'delete',
+          'update_disk',
         ]),
         user: z.string().optional().describe('HestiaCP user account owner (required for user-scoped actions).'),
         database: z.string().optional().describe('Database name (note: Hestia prefixes with user_ on add).'),
@@ -1420,6 +1508,10 @@ export function createHestiaServer(
               requireField(input.user, 'user', input.action),
               requireField(input.database, 'database', input.action),
             ];
+            break;
+          case 'update_disk':
+            command = 'v-update-databases-disk';
+            args = [requireField(input.user, 'user', input.action)];
             break;
         }
 

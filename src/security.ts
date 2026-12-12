@@ -296,6 +296,71 @@ export function evaluateInvocation(
     }
   }
 
+  if (cmd === 'v-list-fs-directory') {
+    const userVal = args[0]?.trim() ?? '';
+    if (!userVal) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        reason: 'Command "v-list-fs-directory" requires a HestiaCP username as argument #1.',
+      };
+    }
+    const dirVal = args[1]?.trim() ?? '';
+    if (dirVal.length > 0) {
+      if (dirVal.includes('..') || dirVal.includes('\\')) {
+        return {
+          ok: false,
+          code: 'INVALID_ARGS',
+          reason: `Directory path "${dirVal}" must not contain ".." or "\\".`,
+        };
+      }
+      const homeRoot = `/home/${userVal}`;
+      if (dirVal !== homeRoot && !dirVal.startsWith(`${homeRoot}/`)) {
+        return {
+          ok: false,
+          code: 'SCOPE_DENIED',
+          reason: `Directory "${dirVal}" must stay inside "${homeRoot}".`,
+        };
+      }
+      if (server.allowedDomains) {
+        const webPrefix = `${homeRoot}/web/`;
+        if (!dirVal.startsWith(webPrefix)) {
+          return {
+            ok: false,
+            code: 'SCOPE_DENIED',
+            reason: `Directory "${dirVal}" is outside allowedDomains web scope on "${server.id}".`,
+          };
+        }
+        const remainder = dirVal.slice(webPrefix.length);
+        const domainSegment = remainder.split('/')[0] ?? '';
+        if (!domainSegment || !isDomainInScope(domainSegment, server.allowedDomains)) {
+          return {
+            ok: false,
+            code: 'SCOPE_DENIED',
+            reason: `Directory "${dirVal}" targets domain "${domainSegment}" outside allowedDomains on "${server.id}".`,
+          };
+        }
+      }
+    } else if (server.allowedDomains) {
+      return {
+        ok: false,
+        code: 'SCOPE_DENIED',
+        reason: `Command "v-list-fs-directory" requires an explicit directory inside an allowed domain when allowedDomains is active on "${server.id}".`,
+      };
+    }
+  }
+
+  if (cmd === 'v-list-web-domain-accesslog' || cmd === 'v-list-web-domain-errorlog') {
+    const linesVal = args[2]?.trim() ?? '';
+    if (linesVal.length > 0 && !/^[1-9][0-9]{0,3}$/.test(linesVal)) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        reason: `Invalid line count "${linesVal}" for "${cmd}". Expected an integer between 1 and 9999.`,
+      };
+    }
+  }
+
   return {
     ok: true,
     resolved,

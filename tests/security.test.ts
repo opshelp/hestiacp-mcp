@@ -187,9 +187,37 @@ describe('policy and security guardrails', () => {
   it('generates minimal native v-* only sudoers policy', () => {
     const ro = generateSudoers({ user: 'hestia-mcp', mode: 'readonly' });
     expect(ro).toContain('/usr/local/hestia/bin/v-list-sys-info json');
+    expect(ro).toContain('/usr/local/hestia/bin/v-list-sys-disk-status ""');
+    expect(ro).toContain('/usr/local/hestia/bin/v-list-web-domain-errorlog *');
+    expect(ro).toContain('/usr/local/hestia/bin/v-list-fs-directory *');
+    expect(ro).not.toContain('v-update-user-disk');
     expect(ro).not.toContain('v-add-web-domain');
     expect(ro).not.toContain('v-delete-');
     expect(ro).not.toContain('/usr/bin/journalctl');
     expect(ro).not.toContain('/usr/bin/tail');
+
+    const wr = generateSudoers({ user: 'hestia-mcp', mode: 'write' });
+    expect(wr).toContain('/usr/local/hestia/bin/v-update-user-disk *');
+    expect(wr).toContain('/usr/local/hestia/bin/v-update-web-domains-disk *');
+  });
+
+  it('confines v-list-fs-directory to the user home and allowedDomains and validates log line counts', () => {
+    const ro = makeServer({ mode: 'readonly' });
+    expect(evaluateInvocation(ro, 'v-list-fs-directory', ['ops']).ok).toBe(true);
+    expect(evaluateInvocation(ro, 'v-list-fs-directory', ['ops', '/home/ops/web']).ok).toBe(true);
+    // Prevent prefix collision (/home/ops vs /home/opshelp) and traversal
+    expect(evaluateInvocation(ro, 'v-list-fs-directory', ['ops', '/home/opshelp/web']).ok).toBe(false);
+    expect(evaluateInvocation(ro, 'v-list-fs-directory', ['ops', '/etc']).ok).toBe(false);
+    expect(evaluateInvocation(ro, 'v-list-fs-directory', ['ops', '/home/ops/../other']).ok).toBe(false);
+
+    const domainScoped = makeServer({ mode: 'readonly', allowedDomains: ['example.com'] });
+    expect(evaluateInvocation(domainScoped, 'v-list-fs-directory', ['alice']).ok).toBe(false);
+    expect(evaluateInvocation(domainScoped, 'v-list-fs-directory', ['alice', '/home/alice/web/example.com/private']).ok).toBe(true);
+    expect(evaluateInvocation(domainScoped, 'v-list-fs-directory', ['alice', '/home/alice/web/other.com']).ok).toBe(false);
+
+    // Log line count validation
+    expect(evaluateInvocation(ro, 'v-list-web-domain-errorlog', ['alice', 'example.com', '50']).ok).toBe(true);
+    expect(evaluateInvocation(ro, 'v-list-web-domain-errorlog', ['alice', 'example.com', '0']).ok).toBe(false);
+    expect(evaluateInvocation(ro, 'v-list-web-domain-errorlog', ['alice', 'example.com', 'abc']).ok).toBe(false);
   });
 });

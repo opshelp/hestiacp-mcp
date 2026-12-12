@@ -57,10 +57,18 @@ function applyJsonFormat(
   }
 
   const next = [...args];
-  if (entry?.forceJson) {
-    while (next.length < formatIdx) {
-      next.push('');
+  const fillUpToFormat = () => {
+    for (let i = 0; i < formatIdx; i += 1) {
+      if (i >= next.length) {
+        next.push(entry?.defaultArgs?.[i] ?? '');
+      } else if (next[i] === '' && entry?.defaultArgs?.[i] !== undefined) {
+        next[i] = entry.defaultArgs[i]!;
+      }
     }
+  };
+
+  if (entry?.forceJson) {
+    fillUpToFormat();
     next[formatIdx] = 'json';
     return next;
   }
@@ -70,13 +78,12 @@ function applyJsonFormat(
   }
 
   if (next.length <= formatIdx) {
-    while (next.length < formatIdx) {
-      next.push('');
-    }
+    fillUpToFormat();
     next.push('json');
     return next;
   }
 
+  fillUpToFormat();
   const existing = next[formatIdx]?.trim().toLowerCase() ?? '';
   if (existing === '') {
     next[formatIdx] = 'json';

@@ -107,9 +107,9 @@ Install on the HestiaCP server as `/etc/sudoers.d/hestiacp-mcp` (`chmod 0440`) a
 | `hestia_servers` | List configured servers, modes, and optional live `ping` (`v-list-sys-info`) |
 | `hestia_catalog` | Search/inspect native HestiaCP CLI commands and exact official usage |
 | `hestia_run` | Run any allowlisted native `v-*` command directly with policy, `dryRun`, and `confirm` |
-| `hestia_system` | System info, services, IPs, PHP versions, native templates, firewall rules/bans, restarts, updates |
-| `hestia_users` | Users, packages, stats, SSH keys, logs, password/package/SFTP jail/shell changes, rebuilds |
-| `hestia_web` | Web domains, aliases, native web/PHP-FPM backend/proxy templates, docroot, Let's Encrypt, HTTPS force/HSTS, FastCGI cache & purge, redirects, FTP, rebuild |
+| `hestia_system` | System info, services, disk/memory/CPU/web/mail/DNS/network status, IPs, PHP versions, native templates, firewall rules/bans, restarts, updates |
+| `hestia_users` | Users, packages, stats, SSH keys, logs, scoped home directory listing, disk-usage refresh, password/package/SFTP jail/shell changes, rebuilds |
+| `hestia_web` | Web domains, aliases, access/error logs, web disk-usage refresh, native web/PHP-FPM backend/proxy templates, docroot, Let's Encrypt, HTTPS force/HSTS, FastCGI cache & purge, redirects, FTP, rebuild |
 | `hestia_dns` | DNS zones, records, DNSSEC |
 | `hestia_mail` | Mail domains, mailboxes, DKIM, catch-all, webmail, aliases, forwards, autoreply |
 | `hestia_databases` | Databases, DB hosts, status, password changes, dumps |
