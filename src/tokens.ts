@@ -115,9 +115,6 @@ export function createScopedToken(options: CreateTokenOptions): CreatedTokenResu
     throw new Error(`Invalid HestiaCP username "${options.user}".`);
   }
   const role: TokenRole = options.role ?? (user.toLowerCase() === 'admin' ? 'admin' : 'user');
-  if (role === 'admin' && user.toLowerCase() !== 'admin') {
-    throw new Error('role="admin" may only be issued for user "admin".');
-  }
   if (role === 'user' && user.toLowerCase() === 'admin') {
     throw new Error('Use role="admin" when issuing a token for "admin".');
   }

@@ -155,6 +155,17 @@ describe('scoped token store & Streamable HTTP MCP server', () => {
     expect(scopedSrv.allowSystemCommands).toBe(false);
     expect(scopedSrv.protectAdmin).toBe(true);
     expect(scopedSrv.mode).toBe('write');
+
+    // Named HestiaCP administrator accounts (ROLE='admin') can explicitly mint admin-role tokens.
+    const namedAdmin = createScopedToken({
+      tokensFile,
+      user: 'opsadmin',
+      role: 'admin',
+      mode: 'full',
+      label: 'Named Admin',
+    });
+    expect(namedAdmin.info.role).toBe('admin');
+    expect(namedAdmin.info.mode).toBe('full');
   });
 
   it('serves stateless Streamable HTTP MCP with Bearer auth and strict tenant isolation', async () => {
