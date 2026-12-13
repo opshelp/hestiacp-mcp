@@ -4,10 +4,10 @@
   "description": "Lightweight, native, multi-server MCP server for HestiaCP using official CLI (v-*) commands over REST API or SSH",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/tokelove/hestiacp-mcp#readme",
+  "homepage": "https://github.com/opshelp/hestiacp-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tokelove/hestiacp-mcp.git"
+    "url": "git+https://github.com/opshelp/hestiacp-mcp.git"
   },
   "engines": {
     "node": ">=22.0.0"
