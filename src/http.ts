@@ -160,8 +160,15 @@ export async function startHttpMcpServer(
   const transportExecutor = options.transportExecutor ?? createTransportExecutor();
 
   const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host || `${host}:${port}`}`);
-    const pathname = reqUrl.pathname.replace(/\/+$/, '') || '/';
+    try {
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(req.url ?? '/', `http://${req.headers.host || `${host}:${port}`}`);
+      } catch {
+        writeJson(res, 400, { ok: false, error: 'Invalid request URL or Host header.' });
+        return;
+      }
+      const pathname = reqUrl.pathname.replace(/\/+$/, '') || '/';
 
     if (req.method === 'GET' && pathname === '/health') {
       writeJson(res, 200, { ok: true, transport: 'streamable-http', version });
@@ -254,6 +261,20 @@ export async function startHttpMcpServer(
     } finally {
       await transport.close().catch(() => undefined);
       await mcpServer.close().catch(() => undefined);
+    }
+    } catch (err) {
+      if (!res.headersSent) {
+        writeJson(res, 500, {
+          jsonrpc: '2.0',
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : 'Internal server error',
+          },
+          id: null,
+        });
+      } else {
+        res.end();
+      }
     }
   });
 

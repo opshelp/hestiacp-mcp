@@ -246,7 +246,7 @@ export function applyTokenScope(baseConfig: LoadedConfig, token: StoredToken): L
  */
 export class TokenStore {
   private readonly tokensFile: string;
-  private lastMtimeMs = -1;
+  private lastFileSig = '';
   private cached: StoredToken[] = [];
 
   constructor(tokensFile: string) {
@@ -256,13 +256,23 @@ export class TokenStore {
   private refreshIfNeeded(): void {
     if (!existsSync(this.tokensFile)) {
       this.cached = [];
-      this.lastMtimeMs = -1;
+      this.lastFileSig = '';
       return;
     }
     const st = statSync(this.tokensFile);
-    if (st.mtimeMs !== this.lastMtimeMs) {
-      this.cached = readTokenFile(this.tokensFile);
-      this.lastMtimeMs = st.mtimeMs;
+    const sig = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    if (sig !== this.lastFileSig) {
+      try {
+        this.cached = readTokenFile(this.tokensFile);
+        this.lastFileSig = sig;
+      } catch (err) {
+        // Fail closed on corrupt/unreadable token store without crashing the HTTP daemon.
+        this.cached = [];
+        this.lastFileSig = '';
+        process.stderr.write(
+          `[hestiacp-mcp] Failed to reload tokens file "${this.tokensFile}": ${err instanceof Error ? err.message : String(err)}\n`,
+        );
+      }
     }
   }
 
@@ -408,7 +418,7 @@ export function mintSessionToken(options: MintSessionTokenOptions): MintedSessio
  */
 export class SessionTokenVerifier {
   private readonly keyFile: string;
-  private lastMtimeMs = -1;
+  private lastFileSig = '';
   private cachedKey: Buffer | undefined;
 
   constructor(keyFile: string) {
@@ -418,17 +428,18 @@ export class SessionTokenVerifier {
   private getKey(): Buffer | undefined {
     if (!existsSync(this.keyFile)) {
       this.cachedKey = undefined;
-      this.lastMtimeMs = -1;
+      this.lastFileSig = '';
       return undefined;
     }
     const st = statSync(this.keyFile);
-    if (st.mtimeMs !== this.lastMtimeMs || !this.cachedKey) {
+    const sig = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    if (sig !== this.lastFileSig || !this.cachedKey) {
       try {
         this.cachedKey = readSessionKeyFile(this.keyFile);
-        this.lastMtimeMs = st.mtimeMs;
+        this.lastFileSig = sig;
       } catch {
         this.cachedKey = undefined;
-        this.lastMtimeMs = -1;
+        this.lastFileSig = '';
         return undefined;
       }
     }

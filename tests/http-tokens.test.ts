@@ -459,5 +459,18 @@ describe('scoped token store & Streamable HTTP MCP server', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} }),
     });
     expect(rejected.status).toBe(401);
+
+    // Corrupt tokens.json must fail closed (401) without crashing the HTTP server.
+    writeFileSync(tokensFile, '{corrupt-json', { mode: 0o600 });
+    const afterCorrupt = await fetch(`http://127.0.0.1:${runningWithoutSession.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer hm_0123456789abcdef0123456789abcdef',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/list', params: {} }),
+    });
+    expect(afterCorrupt.status).toBe(401);
   });
 });
