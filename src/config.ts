@@ -23,6 +23,7 @@ export interface BaseServerConfig {
   readonly id: string;
   readonly mode: AccessMode;
   readonly protectAdmin: boolean;
+  readonly allowSystemCommands?: boolean;
   readonly allowedUsers?: readonly string[];
   readonly deniedUsers?: readonly string[];
   readonly allowedDomains?: readonly string[];
@@ -52,7 +53,13 @@ export interface SshServerConfig extends BaseServerConfig {
   readonly binDir: string;
 }
 
-export type ServerConfig = ApiServerConfig | SshServerConfig;
+export interface LocalServerConfig extends BaseServerConfig {
+  readonly transport: 'local';
+  readonly useSudo: boolean;
+  readonly binDir: string;
+}
+
+export type ServerConfig = ApiServerConfig | SshServerConfig | LocalServerConfig;
 
 export interface LoadedConfig {
   readonly source: string;
@@ -63,6 +70,7 @@ export interface LoadedConfig {
 const BasePolicyFieldsSchema = {
   mode: z.enum(ACCESS_MODES).default('readonly'),
   protectAdmin: z.boolean().default(true),
+  allowSystemCommands: z.boolean().default(true),
   allowedUsers: z.array(z.string().trim().min(1)).optional(),
   deniedUsers: z.array(z.string().trim().min(1)).optional(),
   allowedDomains: z.array(z.string().trim().min(1)).optional(),
@@ -104,9 +112,17 @@ const RawSshServerSchema = z.object({
   ...BasePolicyFieldsSchema,
 });
 
+const RawLocalServerSchema = z.object({
+  transport: z.literal('local'),
+  useSudo: z.boolean().default(true),
+  binDir: z.string().trim().min(1).default(DEFAULT_HESTIA_BIN_DIR),
+  ...BasePolicyFieldsSchema,
+});
+
 const RawServerSchema = z.discriminatedUnion('transport', [
   RawApiServerSchema,
   RawSshServerSchema,
+  RawLocalServerSchema,
 ]);
 
 const RawServersFileSchema = z.object({
@@ -225,6 +241,7 @@ function finalizeServer(
     id,
     mode: raw.mode,
     protectAdmin: raw.protectAdmin,
+    allowSystemCommands: raw.allowSystemCommands,
     ...(raw.allowedUsers ? { allowedUsers: raw.allowedUsers } : {}),
     ...(raw.deniedUsers ? { deniedUsers: raw.deniedUsers } : {}),
     ...(raw.allowedDomains ? { allowedDomains: raw.allowedDomains } : {}),
@@ -245,6 +262,19 @@ function finalizeServer(
       secretKey,
       allowSelfSignedTls: raw.allowSelfSignedTls,
       allowInsecureHttp: raw.allowInsecureHttp,
+    };
+  }
+
+  if (raw.transport === 'local') {
+    const normalizedBinDir = raw.binDir.replace(/\/+$/, '');
+    if (!BIN_DIR_REGEX.test(normalizedBinDir) || normalizedBinDir.includes('..')) {
+      throw new Error(`Invalid binDir "${raw.binDir}" for server "${id}".`);
+    }
+    return {
+      ...base,
+      transport: 'local',
+      useSudo: raw.useSudo,
+      binDir: normalizedBinDir,
     };
   }
 
@@ -322,12 +352,14 @@ function loadServersFile(filePath: string, env: NodeJS.ProcessEnv): LoadedConfig
 function loadFromEnv(env: NodeJS.ProcessEnv): LoadedConfig | undefined {
   const hasApi = Boolean(env.HESTIACP_URL || env.HESTIACP_ACCESS_KEY || env.HESTIACP_SECRET_KEY);
   const hasSsh = Boolean(env.HESTIACP_SSH_HOST);
-  if (!hasApi && !hasSsh) {
+  const hasLocal = (env.HESTIACP_TRANSPORT ?? '').trim().toLowerCase() === 'local';
+  const count = [hasApi, hasSsh, hasLocal].filter(Boolean).length;
+  if (count === 0) {
     return undefined;
   }
-  if (hasApi && hasSsh) {
+  if (count > 1) {
     throw new Error(
-      'Both API (HESTIACP_URL) and SSH (HESTIACP_SSH_HOST) env vars are set. Use HESTIACP_SERVERS_FILE for multiple servers or set only one transport.',
+      'Multiple transports are set in env vars (API, SSH, local). Use HESTIACP_SERVERS_FILE for multiple servers or configure only one transport.',
     );
   }
 
@@ -342,6 +374,7 @@ function loadFromEnv(env: NodeJS.ProcessEnv): LoadedConfig | undefined {
   const shared = {
     mode: modeRaw as AccessMode,
     protectAdmin: parseBoolEnv(env.HESTIACP_PROTECT_ADMIN, true),
+    allowSystemCommands: parseBoolEnv(env.HESTIACP_ALLOW_SYSTEM_COMMANDS, true),
     allowedUsers: parseCsvEnv(env.HESTIACP_ALLOWED_USERS),
     deniedUsers: parseCsvEnv(env.HESTIACP_DENIED_USERS),
     allowedDomains: parseCsvEnv(env.HESTIACP_ALLOWED_DOMAINS),
@@ -361,7 +394,14 @@ function loadFromEnv(env: NodeJS.ProcessEnv): LoadedConfig | undefined {
   };
 
   let rawServer: z.infer<typeof RawServerSchema>;
-  if (hasApi) {
+  if (hasLocal) {
+    rawServer = {
+      transport: 'local',
+      useSudo: parseBoolEnv(env.HESTIACP_USE_SUDO ?? env.HESTIACP_SSH_USE_SUDO, true),
+      binDir: env.HESTIACP_BIN_DIR?.trim() || DEFAULT_HESTIA_BIN_DIR,
+      ...shared,
+    };
+  } else if (hasApi) {
     const url = env.HESTIACP_URL?.trim();
     const accessKey = env.HESTIACP_ACCESS_KEY?.trim();
     const secretKey = env.HESTIACP_SECRET_KEY?.trim();
@@ -437,17 +477,29 @@ export function loadConfig(
 }
 
 export function summarizeServer(server: ServerConfig): Record<string, unknown> {
+  const scope = {
+    mode: server.mode,
+    protectAdmin: server.protectAdmin,
+    ...(server.allowSystemCommands === false ? { allowSystemCommands: false } : {}),
+    ...(server.allowedUsers ? { allowedUsers: server.allowedUsers } : {}),
+    ...(server.deniedUsers ? { deniedUsers: server.deniedUsers } : {}),
+    ...(server.allowedDomains ? { allowedDomains: server.allowedDomains } : {}),
+  };
   if (server.transport === 'api') {
     return {
       id: server.id,
       transport: 'api',
       url: server.url,
-      mode: server.mode,
-      protectAdmin: server.protectAdmin,
       allowSelfSignedTls: server.allowSelfSignedTls,
-      ...(server.allowedUsers ? { allowedUsers: server.allowedUsers } : {}),
-      ...(server.deniedUsers ? { deniedUsers: server.deniedUsers } : {}),
-      ...(server.allowedDomains ? { allowedDomains: server.allowedDomains } : {}),
+      ...scope,
+    };
+  }
+  if (server.transport === 'local') {
+    return {
+      id: server.id,
+      transport: 'local',
+      useSudo: server.useSudo,
+      ...scope,
     };
   }
   return {
@@ -458,10 +510,6 @@ export function summarizeServer(server: ServerConfig): Record<string, unknown> {
     ...(server.port ? { port: server.port } : {}),
     useSudo: server.useSudo,
     strictHostKeyChecking: server.strictHostKeyChecking,
-    mode: server.mode,
-    protectAdmin: server.protectAdmin,
-    ...(server.allowedUsers ? { allowedUsers: server.allowedUsers } : {}),
-    ...(server.deniedUsers ? { deniedUsers: server.deniedUsers } : {}),
-    ...(server.allowedDomains ? { allowedDomains: server.allowedDomains } : {}),
+    ...scope,
   };
 }

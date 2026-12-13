@@ -22,7 +22,7 @@ export interface RunHestiaOptions {
 export interface RunHestiaResult {
   readonly ok: boolean;
   readonly server: string;
-  readonly transport?: 'api' | 'ssh';
+  readonly transport?: 'api' | 'ssh' | 'local';
   readonly command: string;
   readonly risk?: RiskLevel;
   readonly dryRun?: boolean;
@@ -95,7 +95,7 @@ function applyJsonFormat(
 }
 
 function formatPreview(server: ServerConfig, command: string, redactedArgs: readonly string[]): string {
-  if (server.transport === 'ssh') {
+  if (server.transport === 'ssh' || server.transport === 'local') {
     return buildRemoteHestiaCommand(server.binDir, command, redactedArgs, server.useSudo);
   }
   const argSummary = redactedArgs.length > 0 ? ` ${redactedArgs.map((a) => JSON.stringify(a)).join(' ')}` : '';

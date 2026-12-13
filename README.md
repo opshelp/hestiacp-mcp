@@ -6,7 +6,8 @@ Lightweight, auditable, multi-server MCP server for **HestiaCP** (`Node >= 22`, 
 
 - **100% Native HestiaCP CLI (`v-*`) Only:** Every operation invokes official HestiaCP `/usr/local/hestia/bin/v-*` commands (via HestiaCP REST API or OpenSSH). Never edits raw nginx/apache/sysctl/WordPress files that HestiaCP does not support or will overwrite on rebuild/upgrade.
 - **Lean Tool Surface (11 Tools):** Low LLM context overhead instead of hundreds of redundant tools, while still supporting the full native CLI via `hestia_catalog` + `hestia_run`.
-- **Multi-Server Ready:** Manage multiple HestiaCP servers (`panel1`, `panel2`, ...) from one `servers.json` with independent per-server transport (`api` or `ssh`), access mode (`readonly`, `write`, `full`), and user/domain scoping.
+- **Multi-Server Ready:** Manage multiple HestiaCP servers (`panel1`, `panel2`, ...) from one `servers.json` with independent per-server transport (`api`, `ssh`, or `local`), access mode (`readonly`, `write`, `full`), and user/domain scoping.
+- **Stdio & Stateless Streamable HTTP:** Run locally over `stdio` for desktop agents or as a loopback Streamable HTTP MCP server (`--http`) with SHA-256 hashed per-user scoped Bearer tokens (`--create-token`, `--list-tokens`, `--revoke-token`). Non-admin user tokens are automatically pinned to their own account (`allowedUsers: [user]`, `protectAdmin: true`, `allowSystemCommands: false`, `mode <= write`).
 - **Fail-Closed Defaults:**
   - Servers default to `mode: "readonly"` and `protectAdmin: true`.
   - 15 dangerous internal/credential-exposing `v-*` helpers (`v-run-cli-cmd`, `v-open-fs-file`, `v-open-fs-config`, `v-list-access-key`, `v-check-*`, etc.) are permanently blocked in every mode.
@@ -91,6 +92,46 @@ node dist/index.js --print-sudoers --user hestia-mcp --mode readonly
 Install on the HestiaCP server as `/etc/sudoers.d/hestiacp-mcp` (`chmod 0440`) and validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp`.
 
 > **Tip:** In `ssh` transport, `user` and `port` are optional — if omitted, OpenSSH uses your `~/.ssh/config` host alias directly.
+
+### Option 3: Local Transport (Running Directly on the HestiaCP Host)
+
+When running `hestiacp-mcp` directly on the HestiaCP server (for example behind `--http` and a TLS reverse proxy), use `"transport": "local"` with the same minimal `/etc/sudoers.d/hestiacp-mcp` policy (no SSH loopback needed):
+
+```json
+{
+  "defaultServer": "local",
+  "servers": {
+    "local": {
+      "transport": "local",
+      "useSudo": true,
+      "mode": "full",
+      "protectAdmin": true
+    }
+  }
+}
+```
+
+## Streamable HTTP Mode & Per-User Scoped Tokens
+
+`hestiacp-mcp --http` runs a stateless Streamable HTTP MCP server bound to loopback (`127.0.0.1:8787/mcp` by default; non-loopback binds require `--allow-remote-bind`). Tokens are stored as SHA-256 hashes (never cleartext on disk) and reload automatically on change:
+
+```bash
+# Mint a tenant-scoped token (pinned to alice, mode clamped <= write, host/system commands denied)
+node dist/index.js --create-token --user alice --mode write --label "Claude Desktop" \
+  --tokens-file /etc/hestiacp-mcp/tokens.json
+
+# Mint an admin token (readonly, write, or full)
+node dist/index.js --create-token --user admin --role admin --mode readonly --label "Ops Audit" \
+  --tokens-file /etc/hestiacp-mcp/tokens.json
+
+# List / revoke tokens
+node dist/index.js --list-tokens --tokens-file /etc/hestiacp-mcp/tokens.json
+node dist/index.js --revoke-token <token-id> --tokens-file /etc/hestiacp-mcp/tokens.json
+
+# Start loopback Streamable HTTP server (place behind HTTPS reverse proxy)
+node dist/index.js --http --host 127.0.0.1 --port 8787 --path /mcp \
+  --tokens-file /etc/hestiacp-mcp/tokens.json
+```
 
 ## Access Modes
 

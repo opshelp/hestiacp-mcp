@@ -33,6 +33,38 @@ const KV_SECRET_REGEX =
 
 const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/**
+ * Benign read-only metadata commands a tenant-scoped token may still query
+ * when allowSystemCommands=false (no host secrets, IPs, or other users exposed).
+ */
+const TENANT_SAFE_SYSTEM_COMMANDS = new Set([
+  'v-list-sys-php',
+  'v-list-web-templates',
+  'v-list-web-templates-backend',
+  'v-list-web-templates-proxy',
+]);
+
+/**
+ * Host-level or multi-user management commands denied when allowSystemCommands=false.
+ */
+const TENANT_DENIED_ADMIN_COMMANDS = new Set([
+  'v-add-user',
+  'v-delete-user',
+  'v-suspend-user',
+  'v-unsuspend-user',
+  'v-change-user-package',
+  'v-change-user-shell',
+  'v-add-user-sftp-jail',
+  'v-delete-user-sftp-jail',
+  'v-rebuild-user',
+  'v-list-user-packages',
+  'v-list-backup-host',
+  'v-list-backup-host-restic',
+  'v-list-database-hosts',
+  'v-list-sys-ips',
+  'v-list-access-keys',
+]);
+
 export const VALIDATORS = {
   username: /^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,31}$/,
   domain: /^(?:\*\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9-]{2,63}$/,
@@ -146,6 +178,28 @@ export function evaluateInvocation(
       code: 'MODE_DENIED',
       reason: `Command "${cmd}" (${resolved.risk}) is denied on server "${server.id}" (mode="${server.mode}"). Requires mode="${requiredMode}" or higher.`,
     };
+  }
+
+  // Tenant-scoped isolation: deny host/system/admin commands when allowSystemCommands=false.
+  if (server.allowSystemCommands === false) {
+    if (!resolved.entry) {
+      return {
+        ok: false,
+        code: 'SCOPE_DENIED',
+        reason: `Uncatalogued command "${cmd}" is denied on "${server.id}" while tenant system-command restrictions are active.`,
+      };
+    }
+    const isSystemDomain = resolved.entry.domain === 'system' || resolved.entry.domain === 'firewall';
+    if (
+      (isSystemDomain && !TENANT_SAFE_SYSTEM_COMMANDS.has(cmd)) ||
+      TENANT_DENIED_ADMIN_COMMANDS.has(cmd)
+    ) {
+      return {
+        ok: false,
+        code: 'SCOPE_DENIED',
+        reason: `Host/admin command "${cmd}" is denied on "${server.id}" for tenant-scoped sessions.`,
+      };
+    }
   }
 
   if (rawArgs.length > MAX_HESTIA_ARGS) {

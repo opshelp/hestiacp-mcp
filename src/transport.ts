@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import https from 'node:https';
-import type { ApiServerConfig, ServerConfig, SshServerConfig } from './config.js';
-import { buildRemoteHestiaCommand, redactText } from './security.js';
+import type { ApiServerConfig, LocalServerConfig, ServerConfig, SshServerConfig } from './config.js';
+import { buildRemoteHestiaCommand, HESTIA_COMMAND_REGEX, redactText } from './security.js';
 
 export interface TransportRequest {
   readonly command: string;
@@ -340,10 +340,48 @@ export async function executeViaSsh(
   }
 }
 
+/**
+ * Executes a native HestiaCP CLI command locally without a shell (optionally via sudo -n).
+ * Ideal when hestiacp-mcp runs directly on the HestiaCP host (e.g. behind --http).
+ */
+export async function executeViaLocal(
+  server: LocalServerConfig,
+  request: TransportRequest,
+  runner: SshRunner = defaultSshRunner,
+): Promise<TransportResponse> {
+  const startedAt = Date.now();
+  if (!HESTIA_COMMAND_REGEX.test(request.command)) {
+    throw new Error(`Invalid HestiaCP command name: ${request.command}`);
+  }
+  const binary = `${server.binDir.replace(/\/+$/, '')}/${request.command}`;
+  const file = server.useSudo ? 'sudo' : binary;
+  const argv = server.useSudo ? ['-n', binary, ...request.args] : [...request.args];
+
+  try {
+    const res = await runner(file, argv, {
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: request.maxOutputBytes,
+    });
+    return {
+      exitCode: res.exitCode,
+      stdout: redactText(res.stdout, request.extraSecrets),
+      stderr: redactText(res.stderr, request.extraSecrets),
+      truncated: res.truncated,
+      durationMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(redactText(msg, request.extraSecrets));
+  }
+}
+
 export function createTransportExecutor(sshRunner: SshRunner = defaultSshRunner): TransportExecutor {
   return (server, request) => {
     if (server.transport === 'api') {
       return executeViaApi(server, request);
+    }
+    if (server.transport === 'local') {
+      return executeViaLocal(server, request, sshRunner);
     }
     return executeViaSsh(server, request, sshRunner);
   };

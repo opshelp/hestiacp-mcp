@@ -4,8 +4,21 @@ import { readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { ACCESS_MODES, loadConfig, summarizeServer, type AccessMode } from './config.js';
 import { HestiaExecutor } from './executor.js';
+import {
+  DEFAULT_HTTP_HOST,
+  DEFAULT_HTTP_PATH,
+  DEFAULT_HTTP_PORT,
+  startHttpMcpServer,
+} from './http.js';
 import { createHestiaServer } from './server.js';
 import { generateSudoers } from './sudoers.js';
+import {
+  createScopedToken,
+  listScopedTokens,
+  revokeScopedToken,
+  TOKEN_ROLES,
+  type TokenRole,
+} from './tokens.js';
 
 function readVersion(): string {
   try {
@@ -28,6 +41,22 @@ function parseFlag(argv: readonly string[], name: string): string | undefined {
   return eq ? eq.slice(prefix.length) : undefined;
 }
 
+function parseModeFlag(raw: string | undefined, fallback: AccessMode): AccessMode {
+  const mode = (raw ?? fallback).trim().toLowerCase();
+  if (!ACCESS_MODES.includes(mode as AccessMode)) {
+    throw new Error(`Invalid --mode "${mode}". Expected: ${ACCESS_MODES.join(', ')}.`);
+  }
+  return mode as AccessMode;
+}
+
+function resolveTokensFile(argv: readonly string[]): string {
+  const value = (parseFlag(argv, '--tokens-file') ?? process.env.HESTIACP_TOKENS_FILE ?? '').trim();
+  if (!value) {
+    throw new Error('Missing --tokens-file <path> (or HESTIACP_TOKENS_FILE env var).');
+  }
+  return value;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
 
@@ -37,11 +66,26 @@ async function main(): Promise<void> {
         'hestiacp-mcp — Lightweight, native, multi-server MCP server for HestiaCP',
         '',
         'Usage:',
-        '  hestiacp-mcp                                       Start MCP server over stdio',
-        '  hestiacp-mcp --check                               Validate config and list servers',
-        '  hestiacp-mcp --print-sudoers [--user U] [--mode M] Print minimal v-* sudoers policy',
+        '  hestiacp-mcp                                           Start MCP server over stdio',
+        '  hestiacp-mcp --http --tokens-file <path> [options]     Start stateless Streamable HTTP MCP server',
+        '  hestiacp-mcp --check                                   Validate config and list servers',
+        '  hestiacp-mcp --print-sudoers [--user U] [--mode M]     Print minimal v-* sudoers policy',
+        '  hestiacp-mcp --create-token --user U --tokens-file P   Mint a scoped Bearer token (shown once)',
+        '  hestiacp-mcp --list-tokens --tokens-file P [--user U]  List scoped tokens (metadata only)',
+        '  hestiacp-mcp --revoke-token ID --tokens-file P         Revoke a scoped Bearer token',
         '',
-        'Modes: readonly (default) | write | full',
+        'HTTP options:',
+        `  --host <ip>          Bind address (default: ${DEFAULT_HTTP_HOST}, loopback-only unless --allow-remote-bind)`,
+        `  --port <num>         Port (default: ${DEFAULT_HTTP_PORT})`,
+        `  --path <path>        MCP endpoint path (default: ${DEFAULT_HTTP_PATH})`,
+        '  --tokens-file <path> Path to SHA-256 hashed tokens JSON (or HESTIACP_TOKENS_FILE)',
+        '',
+        'Token options:',
+        '  --user <name>        HestiaCP username the token is pinned to',
+        '  --role <user|admin>  Token role (default: user, or admin if --user admin)',
+        '  --mode <mode>        readonly (default) | write | full (non-admin tokens cap at write)',
+        '  --server <id>        Optional server ID restriction',
+        '  --label <text>       Optional human label (max 80 chars)',
       ].join('\n') + '\n',
     );
     return;
@@ -49,14 +93,51 @@ async function main(): Promise<void> {
 
   if (argv.includes('--print-sudoers')) {
     const user = parseFlag(argv, '--user') ?? 'hestia-mcp';
-    const rawMode = (parseFlag(argv, '--mode') ?? 'readonly').trim().toLowerCase();
-    if (!ACCESS_MODES.includes(rawMode as AccessMode)) {
-      throw new Error(`Invalid --mode "${rawMode}". Expected: ${ACCESS_MODES.join(', ')}.`);
-    }
+    const mode = parseModeFlag(parseFlag(argv, '--mode'), 'readonly');
     const binDir = parseFlag(argv, '--bin-dir');
-    process.stdout.write(
-      generateSudoers({ user, mode: rawMode as AccessMode, ...(binDir ? { binDir } : {}) }),
-    );
+    process.stdout.write(generateSudoers({ user, mode, ...(binDir ? { binDir } : {}) }));
+    return;
+  }
+
+  if (argv.includes('--create-token')) {
+    const tokensFile = resolveTokensFile(argv);
+    const user = parseFlag(argv, '--user');
+    if (!user) {
+      throw new Error('--create-token requires --user <hestia-username>.');
+    }
+    const rawRole = parseFlag(argv, '--role')?.trim().toLowerCase();
+    if (rawRole && !TOKEN_ROLES.includes(rawRole as TokenRole)) {
+      throw new Error(`Invalid --role "${rawRole}". Expected: ${TOKEN_ROLES.join(', ')}.`);
+    }
+    const mode = parseModeFlag(parseFlag(argv, '--mode'), 'readonly');
+    const server = parseFlag(argv, '--server');
+    const label = parseFlag(argv, '--label');
+    const created = createScopedToken({
+      tokensFile,
+      user,
+      ...(rawRole ? { role: rawRole as TokenRole } : {}),
+      mode,
+      ...(server ? { server } : {}),
+      ...(label ? { label } : {}),
+    });
+    process.stdout.write(`${JSON.stringify({ ok: true, ...created.info, token: created.token }, null, 2)}\n`);
+    return;
+  }
+
+  if (argv.includes('--list-tokens')) {
+    const tokensFile = resolveTokensFile(argv);
+    const user = parseFlag(argv, '--user');
+    const tokens = listScopedTokens(tokensFile, user);
+    process.stdout.write(`${JSON.stringify({ ok: true, count: tokens.length, tokens }, null, 2)}\n`);
+    return;
+  }
+
+  const revokeId = parseFlag(argv, '--revoke-token');
+  if (revokeId !== undefined) {
+    const tokensFile = resolveTokensFile(argv);
+    const user = parseFlag(argv, '--user');
+    const revoked = revokeScopedToken(tokensFile, revokeId, user);
+    process.stdout.write(`${JSON.stringify({ ok: true, token: revoked }, null, 2)}\n`);
     return;
   }
 
@@ -73,8 +154,45 @@ async function main(): Promise<void> {
     return;
   }
 
+  const version = readVersion();
+
+  if (argv.includes('--http')) {
+    const tokensFile = resolveTokensFile(argv);
+    const host = parseFlag(argv, '--host') ?? process.env.HESTIACP_HTTP_HOST ?? DEFAULT_HTTP_HOST;
+    const rawPort = parseFlag(argv, '--port') ?? process.env.HESTIACP_HTTP_PORT;
+    const port = rawPort ? Number(rawPort) : DEFAULT_HTTP_PORT;
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`Invalid --port "${rawPort}".`);
+    }
+    const endpointPath = parseFlag(argv, '--path') ?? process.env.HESTIACP_HTTP_PATH ?? DEFAULT_HTTP_PATH;
+    const allowRemoteBind = argv.includes('--allow-remote-bind');
+
+    const running = await startHttpMcpServer(config, {
+      host,
+      port,
+      endpointPath,
+      tokensFile,
+      allowRemoteBind,
+      version,
+    });
+
+    process.stderr.write(
+      `[hestiacp-mcp] Streamable HTTP MCP listening on http://${running.host}:${running.port}${running.endpointPath}\n`,
+    );
+
+    const shutdown = () => {
+      running
+        .close()
+        .then(() => process.exit(0))
+        .catch(() => process.exit(1));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    return;
+  }
+
   const executor = new HestiaExecutor(config);
-  const mcpServer = createHestiaServer(executor, readVersion());
+  const mcpServer = createHestiaServer(executor, version);
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
 }
