@@ -2,6 +2,8 @@
 
 Lightweight, auditable, multi-server MCP server for **HestiaCP** (`Node >= 22`, TypeScript).
 
+> Looking for an upgrade-safe **in-panel HestiaCP AI chat drawer and self-serve MCP token UI** powered by this server? See **[opshelp/hestiacp-ai](https://github.com/opshelp/hestiacp-ai)**.
+
 ## Design Principles
 
 - **100% Native HestiaCP CLI (`v-*`) Only:** Every operation invokes official HestiaCP `/usr/local/hestia/bin/v-*` commands (via HestiaCP REST API or OpenSSH). Never edits raw nginx/apache/sysctl/WordPress files that HestiaCP does not support or will overwrite on rebuild/upgrade.
