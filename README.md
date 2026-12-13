@@ -131,6 +131,15 @@ node dist/index.js --revoke-token <token-id> --tokens-file /etc/hestiacp-mcp/tok
 # Start loopback Streamable HTTP server (place behind HTTPS reverse proxy)
 node dist/index.js --http --host 127.0.0.1 --port 8787 --path /mcp \
   --tokens-file /etc/hestiacp-mcp/tokens.json
+
+# Optional: enable stateless short-lived HMAC session tokens (hms_...) for local panel/chat UIs
+# without writing ephemeral entries into tokens.json (key file must be >= 32 bytes, mode 0640)
+node dist/index.js --http --host 127.0.0.1 --port 8787 --path /mcp \
+  --tokens-file /etc/hestiacp-mcp/tokens.json \
+  --session-key-file /etc/hestiacp-mcp/session-hmac.key
+
+node dist/index.js --mint-session-token --user alice --role user --mode write --ttl 300 \
+  --session-key-file /etc/hestiacp-mcp/session-hmac.key
 ```
 
 ## Access Modes

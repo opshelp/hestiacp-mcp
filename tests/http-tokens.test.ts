@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -10,7 +10,9 @@ import {
   applyTokenScope,
   createScopedToken,
   listScopedTokens,
+  mintSessionToken,
   revokeScopedToken,
+  SessionTokenVerifier,
 } from '../src/tokens.js';
 import { executeViaLocal, type TransportExecutor } from '../src/transport.js';
 
@@ -289,5 +291,173 @@ describe('scoped token store & Streamable HTTP MCP server', () => {
         tokensFile: path.join(dir, 'tokens.json'),
       }),
     ).rejects.toThrow(/non-loopback/);
+  });
+
+  it('mints, verifies, clamps, expires, and rotates stateless HMAC session tokens (hms_)', async () => {
+    const dir = makeTempDir();
+    const tokensFile = path.join(dir, 'tokens.json');
+    const sessionKeyFile = path.join(dir, 'session-hmac.key');
+    writeFileSync(sessionKeyFile, 'a'.repeat(64) + '\n', { mode: 0o600 });
+
+    const shortKeyFile = path.join(dir, 'short.key');
+    writeFileSync(shortKeyFile, 'too-short', { mode: 0o600 });
+    expect(() =>
+      mintSessionToken({ sessionKeyFile: shortKeyFile, user: 'alice', mode: 'readonly' }),
+    ).toThrow(/at least 32 bytes/);
+
+    expect(() =>
+      mintSessionToken({ sessionKeyFile, user: 'admin', role: 'user', mode: 'readonly' }),
+    ).toThrow(/role="admin"/);
+
+    const nowMs = 1_800_000_000_000;
+    const aliceSession = mintSessionToken({
+      sessionKeyFile,
+      user: 'alice',
+      role: 'user',
+      mode: 'full', // must clamp to 'write'
+      ttlSeconds: 120,
+      nowMs,
+    });
+    expect(aliceSession.token.startsWith('hms_')).toBe(true);
+    expect(aliceSession.info.role).toBe('user');
+    expect(aliceSession.info.mode).toBe('write');
+    expect(aliceSession.info.ttlSeconds).toBe(120);
+
+    const verifier = new SessionTokenVerifier(sessionKeyFile);
+    const verified = verifier.verifySessionToken(aliceSession.token, nowMs + 10_000);
+    expect(verified?.user).toBe('alice');
+    expect(verified?.role).toBe('user');
+    expect(verified?.mode).toBe('write');
+
+    // Expired token is rejected.
+    expect(verifier.verifySessionToken(aliceSession.token, nowMs + 121_000)).toBeUndefined();
+
+    // Tampered token is rejected.
+    const tampered = `${aliceSession.token.slice(0, -4)}XXXX`;
+    expect(verifier.verifySessionToken(tampered, nowMs + 10_000)).toBeUndefined();
+
+    // Live HTTP MCP server with sessionKeyFile accepts hms_ tokens and enforces strict tenant isolation.
+    const fakeTransport: TransportExecutor = async (_server, req) => ({
+      exitCode: 0,
+      stdout: req.command === 'v-list-web-domains' ? JSON.stringify({ 'alice.example': {} }) : '{}',
+      stderr: '',
+      truncated: false,
+      durationMs: 1,
+    });
+    const baseCfg: LoadedConfig = {
+      source: 'test',
+      defaultServer: 'local',
+      servers: new Map([['local', makeLocalServer({ mode: 'full' })]]),
+    };
+
+    const runningWithSession = await startHttpMcpServer(baseCfg, {
+      host: '127.0.0.1',
+      port: 0,
+      endpointPath: '/mcp',
+      tokensFile,
+      sessionKeyFile,
+      version: '0.2.0-test',
+      transportExecutor: fakeTransport,
+    });
+    runningServers.push(runningWithSession);
+
+    const liveSession = mintSessionToken({
+      sessionKeyFile,
+      user: 'alice',
+      role: 'user',
+      mode: 'write',
+      ttlSeconds: 300,
+    });
+
+    // Works directly via stateless Streamable HTTP JSON-RPC POST (tools/list + tools/call).
+    const listRes = await fetch(`http://127.0.0.1:${runningWithSession.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${liveSession.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } };
+    expect(listJson.result?.tools?.some((t) => t.name === 'hestia_web')).toBe(true);
+
+    // Own-user web domain read succeeds; cross-tenant read is refused with SCOPE_DENIED.
+    const ownCall = await fetch(`http://127.0.0.1:${runningWithSession.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${liveSession.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'hestia_web', arguments: { action: 'list', user: 'alice' } },
+      }),
+    });
+    expect(ownCall.status).toBe(200);
+    expect(await ownCall.text()).toContain('alice.example');
+
+    const crossCall = await fetch(`http://127.0.0.1:${runningWithSession.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${liveSession.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'hestia_web', arguments: { action: 'list', user: 'bob' } },
+      }),
+    });
+    expect(crossCall.status).toBe(200);
+    expect(await crossCall.text()).toContain('SCOPE_DENIED');
+
+    // Rotating the key file immediately invalidates old session tokens without restarting the server.
+    writeFileSync(sessionKeyFile, 'b'.repeat(64) + '\n', { mode: 0o600 });
+    const future = new Date(Date.now() + 5_000);
+    utimesSync(sessionKeyFile, future, future);
+    const afterRotate = await fetch(`http://127.0.0.1:${runningWithSession.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${liveSession.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
+    });
+    expect(afterRotate.status).toBe(401);
+
+    // Server started WITHOUT sessionKeyFile rejects hms_ tokens cleanly.
+    const runningWithoutSession = await startHttpMcpServer(baseCfg, {
+      host: '127.0.0.1',
+      port: 0,
+      endpointPath: '/mcp',
+      tokensFile,
+      version: '0.2.0-test',
+      transportExecutor: fakeTransport,
+    });
+    runningServers.push(runningWithoutSession);
+    const freshAfterRotate = mintSessionToken({
+      sessionKeyFile,
+      user: 'alice',
+      role: 'user',
+      mode: 'readonly',
+    });
+    const rejected = await fetch(`http://127.0.0.1:${runningWithoutSession.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${freshAfterRotate.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} }),
+    });
+    expect(rejected.status).toBe(401);
   });
 });

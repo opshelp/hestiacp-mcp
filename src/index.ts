@@ -14,7 +14,9 @@ import { createHestiaServer } from './server.js';
 import { generateSudoers } from './sudoers.js';
 import {
   createScopedToken,
+  DEFAULT_SESSION_TTL_SECONDS,
   listScopedTokens,
+  mintSessionToken,
   revokeScopedToken,
   TOKEN_ROLES,
   type TokenRole,
@@ -57,6 +59,19 @@ function resolveTokensFile(argv: readonly string[]): string {
   return value;
 }
 
+function resolveOptionalSessionKeyFile(argv: readonly string[]): string | undefined {
+  const value = (parseFlag(argv, '--session-key-file') ?? process.env.HESTIACP_SESSION_KEY_FILE ?? '').trim();
+  return value || undefined;
+}
+
+function resolveSessionKeyFile(argv: readonly string[]): string {
+  const value = resolveOptionalSessionKeyFile(argv);
+  if (!value) {
+    throw new Error('Missing --session-key-file <path> (or HESTIACP_SESSION_KEY_FILE env var).');
+  }
+  return value;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
 
@@ -73,19 +88,23 @@ async function main(): Promise<void> {
         '  hestiacp-mcp --create-token --user U --tokens-file P   Mint a scoped Bearer token (shown once)',
         '  hestiacp-mcp --list-tokens --tokens-file P [--user U]  List scoped tokens (metadata only)',
         '  hestiacp-mcp --revoke-token ID --tokens-file P         Revoke a scoped Bearer token',
+        '  hestiacp-mcp --mint-session-token --user U --session-key-file P',
+        '                                                         Mint a short-lived HMAC session token (hms_...)',
         '',
         'HTTP options:',
-        `  --host <ip>          Bind address (default: ${DEFAULT_HTTP_HOST}, loopback-only unless --allow-remote-bind)`,
-        `  --port <num>         Port (default: ${DEFAULT_HTTP_PORT})`,
-        `  --path <path>        MCP endpoint path (default: ${DEFAULT_HTTP_PATH})`,
-        '  --tokens-file <path> Path to SHA-256 hashed tokens JSON (or HESTIACP_TOKENS_FILE)',
+        `  --host <ip>               Bind address (default: ${DEFAULT_HTTP_HOST}, loopback-only unless --allow-remote-bind)`,
+        `  --port <num>              Port (default: ${DEFAULT_HTTP_PORT})`,
+        `  --path <path>             MCP endpoint path (default: ${DEFAULT_HTTP_PATH})`,
+        '  --tokens-file <path>      Path to SHA-256 hashed tokens JSON (or HESTIACP_TOKENS_FILE)',
+        '  --session-key-file <path> Optional HMAC signing key file for short-lived hms_ session tokens',
         '',
         'Token options:',
-        '  --user <name>        HestiaCP username the token is pinned to',
-        '  --role <user|admin>  Token role (default: user, or admin if --user admin)',
-        '  --mode <mode>        readonly (default) | write | full (non-admin tokens cap at write)',
-        '  --server <id>        Optional server ID restriction',
-        '  --label <text>       Optional human label (max 80 chars)',
+        '  --user <name>             HestiaCP username the token is pinned to',
+        '  --role <user|admin>       Token role (default: user, or admin if --user admin)',
+        '  --mode <mode>             readonly (default) | write | full (non-admin tokens cap at write)',
+        '  --server <id>             Optional server ID restriction',
+        '  --label <text>            Optional human label (max 80 chars)',
+        `  --ttl <seconds>           Session token TTL (default: ${DEFAULT_SESSION_TTL_SECONDS}, range 10-900)`,
       ].join('\n') + '\n',
     );
     return;
@@ -96,6 +115,32 @@ async function main(): Promise<void> {
     const mode = parseModeFlag(parseFlag(argv, '--mode'), 'readonly');
     const binDir = parseFlag(argv, '--bin-dir');
     process.stdout.write(generateSudoers({ user, mode, ...(binDir ? { binDir } : {}) }));
+    return;
+  }
+
+  if (argv.includes('--mint-session-token')) {
+    const sessionKeyFile = resolveSessionKeyFile(argv);
+    const user = parseFlag(argv, '--user');
+    if (!user) {
+      throw new Error('--mint-session-token requires --user <hestia-username>.');
+    }
+    const rawRole = parseFlag(argv, '--role')?.trim().toLowerCase();
+    if (rawRole && !TOKEN_ROLES.includes(rawRole as TokenRole)) {
+      throw new Error(`Invalid --role "${rawRole}". Expected: ${TOKEN_ROLES.join(', ')}.`);
+    }
+    const mode = parseModeFlag(parseFlag(argv, '--mode'), 'readonly');
+    const server = parseFlag(argv, '--server');
+    const rawTtl = parseFlag(argv, '--ttl');
+    const ttlSeconds = rawTtl !== undefined ? Number(rawTtl) : DEFAULT_SESSION_TTL_SECONDS;
+    const minted = mintSessionToken({
+      sessionKeyFile,
+      user,
+      ...(rawRole ? { role: rawRole as TokenRole } : {}),
+      mode,
+      ...(server ? { server } : {}),
+      ttlSeconds,
+    });
+    process.stdout.write(`${JSON.stringify({ ok: true, ...minted.info, token: minted.token }, null, 2)}\n`);
     return;
   }
 
@@ -158,6 +203,7 @@ async function main(): Promise<void> {
 
   if (argv.includes('--http')) {
     const tokensFile = resolveTokensFile(argv);
+    const sessionKeyFile = resolveOptionalSessionKeyFile(argv);
     const host = parseFlag(argv, '--host') ?? process.env.HESTIACP_HTTP_HOST ?? DEFAULT_HTTP_HOST;
     const rawPort = parseFlag(argv, '--port') ?? process.env.HESTIACP_HTTP_PORT;
     const port = rawPort ? Number(rawPort) : DEFAULT_HTTP_PORT;
@@ -172,6 +218,7 @@ async function main(): Promise<void> {
       port,
       endpointPath,
       tokensFile,
+      ...(sessionKeyFile ? { sessionKeyFile } : {}),
       allowRemoteBind,
       version,
     });

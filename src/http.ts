@@ -3,7 +3,13 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import type { LoadedConfig } from './config.js';
 import { HestiaExecutor } from './executor.js';
 import { createHestiaServer } from './server.js';
-import { applyTokenScope, TokenStore, type StoredToken } from './tokens.js';
+import {
+  applyTokenScope,
+  SESSION_TOKEN_PREFIX,
+  SessionTokenVerifier,
+  TokenStore,
+  type StoredToken,
+} from './tokens.js';
 import { createTransportExecutor, type TransportExecutor } from './transport.js';
 
 export const DEFAULT_HTTP_HOST = '127.0.0.1';
@@ -16,6 +22,7 @@ export interface HttpServerOptions {
   readonly port?: number;
   readonly endpointPath?: string;
   readonly tokensFile: string;
+  readonly sessionKeyFile?: string;
   readonly allowRemoteBind?: boolean;
   readonly version?: string;
   readonly transportExecutor?: TransportExecutor;
@@ -147,6 +154,9 @@ export async function startHttpMcpServer(
   }
 
   const tokenStore = new TokenStore(options.tokensFile);
+  const sessionVerifier = options.sessionKeyFile
+    ? new SessionTokenVerifier(options.sessionKeyFile)
+    : undefined;
   const transportExecutor = options.transportExecutor ?? createTransportExecutor();
 
   const server = http.createServer(async (req, res) => {
@@ -164,9 +174,14 @@ export async function startHttpMcpServer(
     }
 
     const rawBearer = parseBearerToken(req.headers.authorization);
-    const verified: StoredToken | undefined = rawBearer
-      ? tokenStore.verifyBearerToken(rawBearer)
-      : undefined;
+    let verified: StoredToken | undefined;
+    if (rawBearer) {
+      if (rawBearer.startsWith(SESSION_TOKEN_PREFIX)) {
+        verified = sessionVerifier?.verifySessionToken(rawBearer);
+      } else {
+        verified = tokenStore.verifyBearerToken(rawBearer);
+      }
+    }
 
     if (!verified) {
       writeJson(
